@@ -1,0 +1,6 @@
+.venv/
+.venv-ref/
+__pycache__/
+*.pyc
+weights/
+data/

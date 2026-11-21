@@ -1,0 +1,28 @@
+[project]
+name = "parakeet-tinygrad"
+version = "0.0.1"
+description = "NVIDIA Parakeet TDT speech recognition in tinygrad"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "John Robinson", email = "johnrobinsn@gmail.com" }]
+requires-python = ">=3.11"
+dependencies = [
+    "tinygrad @ git+https://github.com/tinygrad/tinygrad.git@7a829f31f872f883c2233e34ecf25762dffbc44e",
+    "numpy",
+    "pyyaml",
+    "huggingface-hub",
+]
+
+[project.optional-dependencies]
+# benchmarks and LibriSpeech evaluation (reading FLAC, WER with the Whisper normaliser)
+eval = ["soundfile", "jiwer", "whisper-normalizer"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["parakeet_tinygrad"]

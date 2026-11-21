@@ -1,0 +1,15 @@
+parakeet-tinygrad
+Copyright 2026 John Robinson
+
+This product is a tinygrad reimplementation of NVIDIA's Parakeet TDT speech recognition model. Its architecture,
+module and parameter naming, audio preprocessing and greedy TDT decoding rule follow NVIDIA NeMo:
+
+  NVIDIA NeMo (https://github.com/NVIDIA/NeMo)
+  Copyright (c) NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+  Licensed under the Apache License, Version 2.0.
+
+The module layout was also informed by parakeet-mlx (https://github.com/senstella/parakeet-mlx), Apache License 2.0.
+
+Model weights (not included in this repository; downloaded at first use):
+  nvidia/parakeet-tdt-0.6b-v2 (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2)
+  Copyright NVIDIA Corporation. Licensed under the Creative Commons Attribution 4.0 International License (CC-BY-4.0).
