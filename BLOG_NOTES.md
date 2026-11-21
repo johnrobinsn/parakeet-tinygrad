@@ -409,3 +409,22 @@ before they mean anything.
   its STFT adapted from mlx-examples' Whisper, hence the front-end differences above.
 - This repo is a from-scratch tinygrad reimplementation that closely mirrors NeMo's structure and logic. It is
   Apache-2.0 like NeMo, with a NOTICE crediting NeMo and parakeet-mlx; the weights are downloaded, not redistributed.
+
+## NVIDIA over Thunderbolt on the Mac: setup (benchmarks pending)
+
+tinygrad drives NVIDIA (Ampere+) and AMD GPUs on macOS over USB4/Thunderbolt with its own userspace driver, the
+TinyGPU app and driver extension (`docs/tinygpu.md`). tinygrad master's NV backend lists the RTX 50-series PCI IDs
+(0x2b00) and has Blackwell compute classes.
+
+The driver isn't the hard part; the compiler is. tinygrad generates CUDA C/PTX for NVIDIA, but turning that into
+SASS needs NVIDIA's `nvcc`/`ptxas`, which don't exist for macOS. The documented route (`extra/setup_nvcc_osx.sh`) builds
+an Ubuntu 22.04 arm64 Docker image with CUDA 12.8's `nvcc`, and installs a `~/.local/bin/nvcc` shim. The shim
+`docker exec`s into a persistent container that mounts `$HOME` and `/var/folders` and idles out after 5 minutes.
+Checked on this Mac: `nvcc -arch=sm_120` compiles a test kernel to Blackwell SASS through the shim. (Alternative not
+tried: Mesa's open-source NAK compiler, `pip install tinymesa`, which tinygrad's NV backend also supports.)
+
+Setup steps:
+1. TinyGPU driver extension: installed and enabled (System Settings → Login Items & Extensions).
+2. `brew install --cask docker-desktop` (needs an admin password), launch it once.
+3. `sh setup_nvcc_osx.sh` (no sudo), with `~/.local/bin` on `PATH`.
+4. Plug in the GPU and run with `DEV=NV`.
