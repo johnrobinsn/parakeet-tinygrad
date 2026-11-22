@@ -530,5 +530,5 @@ At this size the 5090 is finally compute-bound rather than launch-bound: 3.4× t
 - **5090 result:** WER 1.63%, 2,611/2,620 identical to NeMo after normalisation, 0.02% WER vs NeMo's output;
   raw-identical to the M5 fp16 bucket run on 2,591/2,620 (`results/tinygrad_nv_half_rtx5090.jsonl`).
 - **CUDA baselines** (NeMo on CUDA, onnx-asr on onnxruntime-gpu, and tinygrad `DEV=CUDA` natively) need Linux; CUDA
-  can't run on macOS, where the 5090 has only tinygrad's driver. `scripts/linux_cuda_baselines.sh` runs the same
-  tests there. Pending.
+  can't run on macOS, where the 5090 has only tinygrad's driver. Dropped: the published baseline is MLX.
+  `scripts/linux_cuda_baselines.sh` remains as an optional extra.

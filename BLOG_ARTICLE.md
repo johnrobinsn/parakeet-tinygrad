@@ -203,15 +203,12 @@ integrated GPU wins, because launching each of ~800 kernels over Thunderbolt cos
 workloads: the encoder runs at ~4 TFLOP/s on a card capable of far more. From 4 s the 5090 is ahead, and at 30 s it
 does 78 ms (3.2× the M5). On a 10-minute file it takes 10.4 s against 35 s on the M5, with an identical transcript.
 
-## What about CUDA?
+## Why MLX is the baseline
 
-On the Mac, the fair comparison is MLX, which is Apple's own framework, on the same GPU. On NVIDIA it's the native
-CUDA stack: NeMo (PyTorch) on CUDA, and ONNX Runtime GPU (what AvatarVoice uses on Linux). But CUDA doesn't run on
-macOS. The 5090 here has no NVIDIA driver, just tinygrad's, so those baselines need a Linux machine. The repo ships
-`scripts/linux_cuda_baselines.sh`, which runs the same three tests (WER, length sweep, 10-minute file) for tinygrad
-on CUDA, NeMo on CUDA and onnx-asr on ONNX Runtime GPU. *[Results pending: to be run on an RTX PRO 6000 Linux box.]*
-On Linux tinygrad also gets symbolic shapes and the graph cache, and loses the Thunderbolt hop, which should help the
-short-utterance numbers most.
+The comparison that matters for a Mac is MLX, which is Apple's own framework, on the same GPU, and that's what every
+number above is measured against. For NVIDIA I've reported tinygrad on its own; CUDA doesn't run on macOS anyway
+(the 5090 here has no NVIDIA driver, only tinygrad's). For anyone with a Linux box who's curious,
+`scripts/linux_cuda_baselines.sh` runs the same tests for NeMo on CUDA, onnxruntime-gpu and tinygrad `DEV=CUDA`.
 
 ## Long audio: a caveat about the model
 
