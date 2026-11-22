@@ -532,3 +532,31 @@ At this size the 5090 is finally compute-bound rather than launch-bound: 3.4× t
 - **CUDA baselines** (NeMo on CUDA, onnx-asr on onnxruntime-gpu, and tinygrad `DEV=CUDA` natively) need Linux; CUDA
   can't run on macOS, where the 5090 has only tinygrad's driver. Dropped: the published baseline is MLX.
   `scripts/linux_cuda_baselines.sh` remains as an optional extra.
+
+## Variable-length mode on the eGPU's older tinygrad (33cd373a)
+
+The RTX 5090 eGPU needs tinygrad `33cd373a`, where symbolic-length mode first didn't compile, so the 5090 used 2 s
+length buckets: ten graphs, ~90 s of graph capture on every start. Two fixes made one variable-length graph work there:
+
+1. **A backported compiler fix** (`parakeet_tinygrad/compat.py`). The old commit's range-shrinking pass
+   (`codegen/simplify.py: mark_gated`) compared a loop bound with `.val`, which asserts when the bound is symbolic
+   (`val is only for consts, got Ops.ADD`). Master uses `.vmax` and a `minimum` clamp. The shim swaps master's body
+   into the old function, only when the old source is detected. Kernels compile in spawned worker processes, which
+   import tinygrad fresh, so the pool's initializer applies the shim there too.
+2. **Pre-emphasis moved to the host in symbolic mode.** Correct, but the 5090 took 4.9 s to encode 11 s of audio, and
+   the time grew quadratically. One kernel was 4.84 of 4.91 s: `r_(blocks*10240+159)_(blocks*10240+159)`, a
+   samples × samples reduction. It came from NeMo's length mask `arange(L) < n_samples` over the raw audio:
+   tinygrad builds `arange` as a cumulative sum. With a concrete `L` it's rewritten to an index, but with a
+   symbolic `L` on the old commit it stays a literal O(L²) reduction (176k × 176k for 11 s). Pre-emphasis is one
+   numpy pass, and the padded input is already zero past the end, so the mask goes away.
+
+On the 5090:
+
+| Utterance | Symbolic, before | **Symbolic, now** | 2 s length buckets |
+|---|---|---|---|
+| 1.5 s | 129 ms | **45 ms** | ~30 ms |
+| 4.6 s | 1,051 ms | **53 ms** | ~45 ms |
+| 11 s | 5,246 ms | **70 ms** | ~80 ms |
+
+Process start to first transcript: **6.2 s** (the captured graph loads from the pickle cache), against ~90 s of
+bucket captures. Parity on Metal is unchanged (tokens and text identical).

@@ -101,7 +101,7 @@ class Featurizer:
     self.window = Tensor.zeros(cfg.win_length)
     self.fb = Tensor.zeros(1, cfg.n_mels, cfg.n_fft // 2 + 1)
 
-  def __call__(self, audio: Tensor, n_samples: Tensor | int | None = None) -> Tensor:
+  def __call__(self, audio: Tensor, n_samples: Tensor | int | None = None, preemphasized: bool = False) -> Tensor:
     """audio: (L,) float32 at 16 kHz, zero-padded past `n_samples` -> (1, L // hop, n_mels), zero past the valid frames.
 
     Valid frames = n_samples // hop (NeMo's seq_len; NeMo's extra centred frame is masked to 0 and so is dropped here).
@@ -111,8 +111,10 @@ class Featurizer:
     T = L // cfg.hop_length
     if n_samples is None: n_samples = L
     n_frames = n_samples // cfg.hop_length
-    x = audio[:1].cat(audio[1:] - cfg.preemph * audio[:-1])
-    x = (Tensor.arange(L) < n_samples).where(x, 0.0)  # NeMo masks pre-emphasised samples past the length
+    if preemphasized: x = audio   # done on the host, already zero past n_samples (symbolic mode, see below)
+    else:
+      x = audio[:1].cat(audio[1:] - cfg.preemph * audio[:-1])
+      x = (Tensor.arange(L) < n_samples).where(x, 0.0)  # NeMo masks pre-emphasised samples past the length
     x = x.pad((cfg.n_fft // 2, cfg.n_fft // 2))  # torch.stft(center=True, pad_mode="constant")
     frames = x.unfold(0, cfg.n_fft, cfg.hop_length)[:T]  # (T, n_fft)
     lpad = (cfg.n_fft - cfg.win_length) // 2  # torch.stft centres a short window inside n_fft
@@ -467,7 +469,9 @@ class ParakeetTDT:
     if SYMBOLIC:
       self._max_blocks = -(-MAX_SECONDS * 100 // SYM_BLOCK)
       self._max_enc = self._max_blocks * SYM_BLOCK // cfg.subsampling_factor
-      self._encode_sym = TinyJit(lambda a, n, e: self._encode(a, n, e, pad_to=self._max_enc))
+      # pre-emphasis on the host: in-graph, its length mask `arange(L) < n` over a symbolic L lowers to an O(L^2)
+      # reduction on older tinygrad (4.8 of 4.9 s for 11 s of audio on the 5090); in numpy it's one pass
+      self._encode_sym = TinyJit(lambda a, n, e: self._encode(a, n, e, pad_to=self._max_enc, preemphasized=True))
       self._decode_sym = TinyJit(self._decode_chunk)
       # skip TinyJit's eager first call: weights are already on the device, and lowering the symbolic graph eagerly
       # costs as much as capturing it (~15 s), so capture straight away
@@ -509,8 +513,8 @@ class ParakeetTDT:
 
   # ---- JIT'd inference
 
-  def _encode(self, audio: Tensor, n_samples: Tensor, n_enc: Tensor, pad_to: int | None = None) -> Tensor:
-    mel = self.preprocessor["featurizer"](audio, n_samples)
+  def _encode(self, audio: Tensor, n_samples: Tensor, n_enc: Tensor, pad_to: int | None = None, preemphasized: bool = False) -> Tensor:
+    mel = self.preprocessor["featurizer"](audio, n_samples, preemphasized)
     enc = self.encoder(mel.cast(self.dtype), n_enc).cast(dtypes.float)
     enc_proj = self.joint.enc(enc[0])  # (T', joint_hidden): every frame projected once for the joint
     # symbolic mode: pad to a fixed length so the decode graph has fixed shapes (its frame lookup is then constant-cost)
@@ -606,7 +610,8 @@ class ParakeetTDT:
     # inputs are plain host->device copies (no eager kernels): a fresh buffer of exactly the padded length, viewed through
     # the symbolic length. (An assign into a persistent buffer was an eager kernel, ~1.5-5.5 ms per call.)
     # full max-length buffer: older tinygrad checks a symbolic shrink against the variable's max, not its bound value
-    padded = np.zeros(self._max_blocks * SYM_BLOCK * cfg.hop_length + cfg.hop_length - 1, dtype=np.float32); padded[:n_samples] = audio
+    padded = np.zeros(self._max_blocks * SYM_BLOCK * cfg.hop_length + cfg.hop_length - 1, dtype=np.float32)
+    padded[:1], padded[1:n_samples] = audio[:1], audio[1:] - np.float32(cfg.preemph) * audio[:-1]   # pre-emphasis, zero past n
     j = Variable("blocks", 1, self._max_blocks).bind(blocks)
     audio_sym = Tensor(padded).realize()[:j * (SYM_BLOCK * cfg.hop_length) + cfg.hop_length - 1]
     n_samples_t, n_enc_t = (Tensor(np.array([v], dtype=np.int32)).realize() for v in (n_samples, n_enc))
