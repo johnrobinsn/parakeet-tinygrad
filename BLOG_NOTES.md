@@ -517,3 +517,18 @@ At this size the 5090 is finally compute-bound rather than launch-bound: 3.4× t
 - For long recordings NeMo recommends switching to local attention (`rel_pos_local_attn`, window 128) or chunked
   inference. The practical route here would be overlapping ~30 s chunks through the fast symbolic graph, stitched
   with TDT's token timestamps (parakeet-mlx's `transcribe(chunk_duration=...)` does this). Not implemented yet.
+
+## Final-code re-runs (2026-11-22)
+
+- **Mac, default settings, final committed code:** LibriSpeech test-clean WER 1.63%, 2,611/2,620 identical to NeMo
+  after normalisation, 0.02% WER vs NeMo's output, 2,618/2,620 transcripts identical to the earlier run
+  (`results/tinygrad_metal_f16_symbolic_final.jsonl`).
+- **5090, full test-clean:** one process per 2 s length bucket, default kernels (searching uncached buckets over
+  Thunderbolt would take hours; WER doesn't depend on it). One process can't hold more than ~6 captured graphs:
+  `alloc_sysmem` via the TinyGPU server fails with an IndexError (then `'NVComputeQueue' object has no attribute
+  'hw_page'` during cleanup). That was also the cause of the earlier sweep crash.
+- **5090 result:** WER 1.63%, 2,611/2,620 identical to NeMo after normalisation, 0.02% WER vs NeMo's output;
+  raw-identical to the M5 fp16 bucket run on 2,591/2,620 (`results/tinygrad_nv_half_rtx5090.jsonl`).
+- **CUDA baselines** (NeMo on CUDA, onnx-asr on onnxruntime-gpu, and tinygrad `DEV=CUDA` natively) need Linux; CUDA
+  can't run on macOS, where the 5090 has only tinygrad's driver. `scripts/linux_cuda_baselines.sh` runs the same
+  tests there. Pending.

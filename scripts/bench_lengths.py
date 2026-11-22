@@ -37,7 +37,26 @@ def main():
     model, vocab = ParakeetTDT.from_pretrained()
     sync = Device[Device.DEFAULT].synchronize
     run = lambda a: model.transcribe(a, vocab)
-    tag = f"tinygrad_{'symbolic' if SYMBOLIC else 'buckets'}_{model.dtype.name}_beam{getenv('JITBEAM', 0)}"
+    dev = Device.DEFAULT.split(":")[0].lower()
+    tag = f"tinygrad_{dev + '_' if dev != 'metal' else ''}{'symbolic' if SYMBOLIC else 'buckets'}_{model.dtype.name}_beam{getenv('JITBEAM', 0)}"
+  elif backend == "nemo":
+    import torch
+    from huggingface_hub import hf_hub_download
+    from nemo.collections.asr.models import ASRModel
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    m = ASRModel.restore_from(hf_hub_download("nvidia/parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2.nemo"), map_location=device).eval()
+    sync = (lambda: torch.cuda.synchronize()) if device == "cuda" else (lambda: None)
+    def run(a):
+      with torch.inference_mode(): return m.transcribe([a], batch_size=1, verbose=False)[0].text
+    tag = f"nemo_{device}_" + (torch.cuda.get_device_name().replace(" ", "_") if device == "cuda" else "cpu")
+    run(np.zeros(16000, dtype=np.float32))
+  elif backend == "onnx":
+    import onnx_asr
+    import onnxruntime as ort
+    m = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v2")
+    sync, run = (lambda: None), (lambda a: m.recognize(a, sample_rate=16000))
+    tag = "onnxasr_" + ("cuda" if "CUDAExecutionProvider" in ort.get_available_providers() else "cpu")
+    run(np.zeros(16000, dtype=np.float32))
   else:
     import mlx.core as mx
     from huggingface_hub import hf_hub_download

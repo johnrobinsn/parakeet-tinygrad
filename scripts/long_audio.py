@@ -27,8 +27,9 @@ if __name__ == "__main__":
     import torch
     from huggingface_hub import hf_hub_download
     from nemo.collections.asr.models import ASRModel
-    model = ASRModel.restore_from(hf_hub_download("nvidia/parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2.nemo"), map_location="cpu").eval()
-    tag = "nemo_cpu_float32"
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = ASRModel.restore_from(hf_hub_download("nvidia/parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2.nemo"), map_location=device).eval()
+    tag = f"nemo_{device}_float32"
     def run():
       with torch.inference_mode(): return model.transcribe([audio], batch_size=1, verbose=False)[0].text
   runs = int(sys.argv[3]) if len(sys.argv) > 3 else 1

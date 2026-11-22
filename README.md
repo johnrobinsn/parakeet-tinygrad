@@ -73,6 +73,11 @@ DEV=NV:CC PARAKEET_SYMBOLIC=0 PARAKEET_NEMO=/path/to/writable/parakeet-tdt-0.6b-
 `DEV=NV:CC` compiles with real `nvcc`. Also change `sleep 300` to `sleep infinity` in `~/.local/bin/nvccshim`:
 otherwise its container dies 5 minutes after starting and kills compiles mid-search. Details in the blog notes.
 
+### CUDA baselines (Linux + NVIDIA)
+
+`bash scripts/linux_cuda_baselines.sh` runs the same tests (WER, latency vs length, the 10-minute file) for this port
+on tinygrad `DEV=CUDA`, NeMo on CUDA, and onnx-asr on onnxruntime-gpu. Not yet run by the author.
+
 ## How it works
 
 - `parakeet_tinygrad/weights.py`: `.nemo` (a tar) → config, state dict and vocabulary via `tinygrad.nn.state`.

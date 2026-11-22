@@ -7,6 +7,7 @@ Writes results/<backend>[_<dtype>].jsonl (id, ref, hyp, seconds, ms) and prints 
 normalizer (as the Open ASR Leaderboard does), plus total audio time and realtime factor.
 """
 import json
+import os
 import pathlib
 import sys
 import time
@@ -32,25 +33,34 @@ def wer(pairs: list[tuple[str, str]]) -> float:
 
 
 def main():
-  args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith("--") and sys.argv[i - 1] not in ("--limit", "--tag")]
+  args = [a for i, a in enumerate(sys.argv[1:], 1) if not a.startswith("--") and sys.argv[i - 1] not in ("--limit", "--tag", "--seconds")]
   backend, root = args[0], pathlib.Path(args[1] if len(args) > 1 else ROOT / "data/LibriSpeech/test-clean")
   limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else None
+  # --seconds LO:HI only processes utterances with LO <= duration < HI (e.g. one length bucket per process)
+  dur_range = tuple(float(x) for x in sys.argv[sys.argv.index("--seconds") + 1].split(":")) if "--seconds" in sys.argv else None
   import soundfile as sf
 
   if backend == "tinygrad":
     from parakeet_tinygrad.model import SYMBOLIC, ParakeetTDT
     from tinygrad import Device
     model, vocab = ParakeetTDT.from_pretrained()
-    tag = f"tinygrad_{Device.DEFAULT.lower()}_{model.dtype.name}" + ("_symbolic" if SYMBOLIC else "")
+    tag = f"tinygrad_{Device.DEFAULT.split(':')[0].lower()}_{model.dtype.name}" + ("_symbolic" if SYMBOLIC else "")
     run = lambda audio: model.transcribe(audio, vocab)
   elif backend == "nemo":
     import torch
     from huggingface_hub import hf_hub_download
     from nemo.collections.asr.models import ASRModel
-    model = ASRModel.restore_from(hf_hub_download("nvidia/parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2.nemo"), map_location="cpu").eval()
-    tag = "nemo_cpu_float32"
+    device = "cuda" if torch.cuda.is_available() and os.environ.get("NEMO_DEVICE", "cuda") == "cuda" else "cpu"
+    model = ASRModel.restore_from(hf_hub_download("nvidia/parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2.nemo"), map_location=device).eval()
+    tag = f"nemo_{device}_float32"
     def run(audio):
       with torch.inference_mode(): return model.transcribe([audio], batch_size=1, verbose=False)[0].text
+  elif backend == "onnx":  # onnx-asr + onnxruntime(-gpu): AvatarVoice's Linux STT path
+    import onnx_asr
+    model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v2")
+    import onnxruntime as ort
+    tag = "onnxasr_" + ("cuda" if "CUDAExecutionProvider" in ort.get_available_providers() else "cpu")
+    run = lambda audio: model.recognize(audio, sample_rate=16000)
   else: raise SystemExit(f"unknown backend {backend}")
 
   if "--tag" in sys.argv: tag += "_" + sys.argv[sys.argv.index("--tag") + 1]
@@ -60,6 +70,7 @@ def main():
     for i, (uid, path, ref) in enumerate(utterances(root)):
       if limit is not None and i >= limit: break
       if uid in done: continue
+      if dur_range and not (dur_range[0] <= sf.info(path).duration < dur_range[1]): continue
       audio, sr = sf.read(path, dtype="float32"); assert sr == 16000
       t0 = time.perf_counter(); hyp = run(audio); ms = (time.perf_counter() - t0) * 1000
       done[uid] = rec = {"id": uid, "ref": ref, "hyp": hyp, "seconds": len(audio) / 16000, "ms": ms}
