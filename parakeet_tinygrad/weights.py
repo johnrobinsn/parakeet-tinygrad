@@ -1,6 +1,7 @@
 """Load Parakeet weights and config straight from a NeMo `.nemo` archive (a plain tar), no torch needed."""
 from __future__ import annotations
 
+import os
 import pathlib
 import tarfile
 
@@ -13,6 +14,8 @@ NEMO_FILE = "parakeet-tdt-0.6b-v2.nemo"
 
 
 def download(repo_id: str = REPO_ID, filename: str = NEMO_FILE) -> pathlib.Path:
+  """The .nemo checkpoint: $PARAKEET_NEMO if set, else downloaded from (or found in) the Hugging Face cache."""
+  if local := os.environ.get("PARAKEET_NEMO"): return pathlib.Path(local).expanduser()
   from huggingface_hub import hf_hub_download
   return pathlib.Path(hf_hub_download(repo_id, filename))
 

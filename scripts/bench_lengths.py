@@ -14,7 +14,8 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-TARGETS = [1.5, 2.5, 4, 6, 8, 10, 13, 16, 20, 25, 30]
+import os
+TARGETS = [float(t) for t in os.environ.get("BENCH_TARGETS", "1.5,2.5,4,6,8,10,13,16,20,25,30").split(",")]
 WARM_RUNS = 5
 
 

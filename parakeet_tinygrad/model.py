@@ -174,7 +174,7 @@ class DwStridingSubsampling:
 
 
 _PE: dict[tuple[int, int], Tensor] = {}
-PE_MAX_LEN = 5000  # NeMo's pos_emb_max_len (encoder frames); covers > 6 minutes of audio
+PE_MAX_LEN = 10000  # encoder frames (13+ min of audio); NeMo's pos_emb_max_len is 5000 but it extends the table on demand
 
 def rel_positional_encoding(T, d_model: int) -> Tensor:
   """Sinusoids for relative positions T-1 .. -(T-1), interleaved sin/cos as in NeMo's RelPositionalEncoding.
@@ -605,7 +605,8 @@ class ParakeetTDT:
     blocks = max(1, -(-n_frames // SYM_BLOCK))
     # inputs are plain host->device copies (no eager kernels): a fresh buffer of exactly the padded length, viewed through
     # the symbolic length. (An assign into a persistent buffer was an eager kernel, ~1.5-5.5 ms per call.)
-    padded = np.zeros(blocks * SYM_BLOCK * cfg.hop_length + cfg.hop_length - 1, dtype=np.float32); padded[:n_samples] = audio
+    # full max-length buffer: older tinygrad checks a symbolic shrink against the variable's max, not its bound value
+    padded = np.zeros(self._max_blocks * SYM_BLOCK * cfg.hop_length + cfg.hop_length - 1, dtype=np.float32); padded[:n_samples] = audio
     j = Variable("blocks", 1, self._max_blocks).bind(blocks)
     audio_sym = Tensor(padded).realize()[:j * (SYM_BLOCK * cfg.hop_length) + cfg.hop_length - 1]
     n_samples_t, n_enc_t = (Tensor(np.array([v], dtype=np.int32)).realize() for v in (n_samples, n_enc))

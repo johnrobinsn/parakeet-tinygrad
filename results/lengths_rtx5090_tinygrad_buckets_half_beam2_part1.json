@@ -1,0 +1,38 @@
+[
+ {
+  "seconds": 1.5,
+  "cold_ms": 4210.8,
+  "warm_ms": 28.8,
+  "note": "recovered from log; process later crashed at 13 s (see BLOG_NOTES)"
+ },
+ {
+  "seconds": 2.5,
+  "cold_ms": 2677.9,
+  "warm_ms": 29.3,
+  "note": "recovered from log; process later crashed at 13 s (see BLOG_NOTES)"
+ },
+ {
+  "seconds": 4.0,
+  "cold_ms": 32.2,
+  "warm_ms": 32.8,
+  "note": "recovered from log; process later crashed at 13 s (see BLOG_NOTES)"
+ },
+ {
+  "seconds": 6.0,
+  "cold_ms": 3125.6,
+  "warm_ms": 39.8,
+  "note": "recovered from log; process later crashed at 13 s (see BLOG_NOTES)"
+ },
+ {
+  "seconds": 8.0,
+  "cold_ms": 7872.5,
+  "warm_ms": 41.8,
+  "note": "recovered from log; process later crashed at 13 s (see BLOG_NOTES)"
+ },
+ {
+  "seconds": 10.0,
+  "cold_ms": 9429.5,
+  "warm_ms": 52.0,
+  "note": "recovered from log; process later crashed at 13 s (see BLOG_NOTES)"
+ }
+]

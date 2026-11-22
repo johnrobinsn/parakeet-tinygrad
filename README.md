@@ -10,7 +10,9 @@ checkpoint is read directly.
   (1.5–30 s).** With the defaults on a base M5: 1.4–1.8× for utterances under 10 s (45 vs 71 ms for a 5.4 s clip,
   25 vs 40 ms for 1.5 s), 1.1–1.4× for 10–30 s. `PARAKEET_SYMBOLIC=0` is 1.3× at 30 s.
 - **Starts in ~1.5 s** once its captured graphs are cached (see below).
-- Runs wherever tinygrad does (Metal, CUDA/NV, CPU…); developed and measured on Metal so far.
+- **Also runs on an NVIDIA RTX 5090 in a Thunderbolt eGPU dock on the same Mac:** 29 ms (1.5 s) to 78 ms (30 s),
+  3.6× parakeet-mlx at 30 s. Needs an older tinygrad commit for now; see below.
+- Runs wherever tinygrad does (Metal, CUDA/NV, CPU…).
 
 See [BLOG_NOTES.md](BLOG_NOTES.md) for how it was built and measured.
 
@@ -50,8 +52,26 @@ The cache key covers the tinygrad version, device, settings and `model.py`, so c
 | `PARAKEET_JIT_CACHE` | `~/.cache/parakeet-tinygrad` | Where captured graphs are pickled; empty string disables |
 | `PARAKEET_CHUNK` | `8` | Greedy decode steps per GPU round-trip |
 | `PARAKEET_BUCKET_FRAMES` | `200` | Bucket size in 10 ms frames (bucket mode) |
+| `PARAKEET_NEMO` | — | Path to a local `.nemo` checkpoint instead of the Hugging Face download |
 | `PARAKEET_RELPOS` | `sincos` / `shift` | Relative-position attention form; default depends on the mode (see notes) |
 | `JITBEAM` | — | tinygrad kernel search for JIT'd graphs (`2` recommended) |
+
+### NVIDIA eGPU on macOS
+
+tinygrad drives NVIDIA GPUs over Thunderbolt with its TinyGPU driver ([docs](https://github.com/tinygrad/tinygrad/blob/master/docs/tinygpu.md)),
+and `nvcc` runs in Docker via `extra/setup_nvcc_osx.sh`. Current tinygrad master can't do this: the macOS device class
+was removed in tinygrad PR #17984. So it runs on the commit just before that, which lacks symbolic shapes (use
+buckets) and opens the checkpoint read-write (point `PARAKEET_NEMO` at a writable copy):
+
+```bash
+uv venv /tmp/tg-egpu && uv pip install --python /tmp/tg-egpu/bin/python \
+  "tinygrad @ git+https://github.com/tinygrad/tinygrad.git@33cd373ad35371ccb483c9645d0c0637a04debc2" numpy pyyaml huggingface-hub soundfile
+DEV=NV:CC PARAKEET_SYMBOLIC=0 PARAKEET_NEMO=/path/to/writable/parakeet-tdt-0.6b-v2.nemo JITBEAM=2 \
+  /tmp/tg-egpu/bin/python scripts/transcribe.py samples/hello.wav
+```
+
+`DEV=NV:CC` compiles with real `nvcc`. Also change `sleep 300` to `sleep infinity` in `~/.local/bin/nvccshim`:
+otherwise its container dies 5 minutes after starting and kills compiles mid-search. Details in the blog notes.
 
 ## How it works
 
@@ -66,6 +86,8 @@ The cache key covers the tinygrad version, device, settings and `model.py`, so c
 - `scripts/eval_librispeech.py`: WER on LibriSpeech test-clean, for this port or for NeMo.
 - `scripts/bench.py`, `bench_split.py`, `bench_lengths.py`, `bench_mlx.py`: timing, stage split, latency vs length,
   and the parakeet-mlx baseline.
+- `scripts/make_long_audio.py`, `long_audio.py`: a 10-minute LibriSpeech file and a single-pass long-audio test
+  (Parakeet itself drops the second chapter in one 10-minute pass, in NeMo too; see notes).
 - `upstream/`: minimal repros of tinygrad issues hit along the way.
 
 macOS note: tinygrad master compiles small host-side helpers with LLVM by default; the package switches that to the

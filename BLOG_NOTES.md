@@ -410,7 +410,7 @@ before they mean anything.
 - This repo is a from-scratch tinygrad reimplementation that closely mirrors NeMo's structure and logic. It is
   Apache-2.0 like NeMo, with a NOTICE crediting NeMo and parakeet-mlx; the weights are downloaded, not redistributed.
 
-## NVIDIA over Thunderbolt on the Mac: setup (benchmarks pending)
+## NVIDIA over Thunderbolt on the Mac: RTX 5090 in an ADT-Link UT4G dock
 
 tinygrad drives NVIDIA (Ampere+) and AMD GPUs on macOS over USB4/Thunderbolt with its own userspace driver, the
 TinyGPU app and driver extension (`docs/tinygpu.md`). tinygrad master's NV backend lists the RTX 50-series PCI IDs
@@ -428,3 +428,92 @@ Setup steps:
 2. `brew install --cask docker-desktop` (needs an admin password), launch it once.
 3. `sh setup_nvcc_osx.sh` (no sudo), with `~/.local/bin` on `PATH`.
 4. Plug in the GPU and run with `DEV=NV`.
+
+### Getting it to run: a tinygrad regression and three snags
+
+1. **The dock.** It didn't enumerate until it was powered on and macOS's "Allow accessory to connect?" prompt was
+   accepted. Then: ADT-Link UT4G at 40 Gb/s, NVIDIA PCI device `10de:2b85` (RTX 5090).
+2. **tinygrad master can't drive a Mac eGPU any more.** PR #17984 ("remove hcq1 remote for now", nimlgen,
+   2026-09-05, empty description) deleted `APLRemotePCIDevice`, the class that talks to the TinyGPU app, along with
+   the hcq1 remote code it subclassed. PR #18173 ("bring back remote", a week later) restored remote GPUs for hcq2,
+   but not the macOS path. On master, macOS finds the GPU through IOKit and then hands it to the Linux `PCIDevice`
+   (`/sys/bus/pci/...`), which fails. `docs/tinygpu.md` and `extra/setup_tinygpu_osx.sh` still reference the deleted
+   class, so the official setup says "Your tinygrad is too old" on the newest tinygrad.
+   **Workaround: pin the commit just before the removal** (`33cd373a`, 2026-09-05) in a separate venv. It opened the
+   5090 in 6 s (`arch=sm_120`, `PCIIface` over `APLRemotePCIDevice`).
+3. **That commit predates the symbolic-shape support Parakeet's default mode needs** (`val is only for consts`,
+   like 0.14). So the 5090 runs with `PARAKEET_SYMBOLIC=0`, length buckets. It also opens weight files read-write;
+   `PARAKEET_NEMO=<writable copy>` points the package at a local checkpoint.
+4. **Its built-in compiler path is flaky.** On macOS that commit compiles through an NVRTC server in its own Docker
+   image (`ghcr.io/tinygrad/cuda-arm64`), which returned an empty binary for the decoder kernel ("Buffer size too
+   small (0 instead of at least 1408 bytes)"). `DEV=NV:CC` uses real `nvcc` through the `setup_nvcc_osx.sh` shim
+   and works.
+5. **The nvcc shim kills long searches.** Its container runs `sleep 300`: it dies 5 minutes after it *starts*, not
+   after it was last used, and SIGKILLs any compile in flight (`nvcc` exit 137). That surfaced midway through a
+   BEAM sweep. Fix: `sleep infinity`.
+
+Fans: the 5090's fans spin up and down each time a process opens the GPU. tinygrad boots the GPU's firmware itself
+(no NVIDIA driver on macOS), and the fans run until the firmware takes over and its zero-RPM idle curve stops them.
+
+### Results (bucket mode, fp16, `JITBEAM=2`; parity identical to NeMo on the test clip)
+
+| 5.4 s clip, warm | M5 GPU (default, symbolic) | RTX 5090 over Thunderbolt (buckets) |
+|---|---|---|
+| features + encoder | ~32 ms | 21.4 ms |
+| decode (8 steps per sync) | ~10 ms | 8.8 ms (32 steps: 14.2, 64: 14.7) |
+| end-to-end | 44.5 ms | 39.0 ms |
+
+The 5090 is far from busy. The encoder does ~90 GFLOP in 21 ms (~4 TFLOP/s) on a card capable of well over 100:
+~26 µs per kernel across ~800 kernels, the cost of launching each kernel over Thunderbolt through TinyGPU, not
+compute. End-to-end adds ~9 ms of host work and transfers. Gains from here would need fewer, larger kernels or
+batching several utterances. The one-time BEAM search over the link is slow: 140 s + 346 s for the first bucket.
+
+**Latency vs length on the 5090** (warm, fp16, buckets, `JITBEAM=2`; 1.5–10 s and 13–30 s ran in two processes):
+
+| Clip | parakeet-mlx (M5) | tinygrad M5 (default) | tinygrad RTX 5090 eGPU (buckets) | 5090 vs MLX |
+|---|---|---|---|---|
+| 1.5 s | 39.6 ms | 24.6 | 28.8 | 1.37× |
+| 2.5 s | 45.1 ms | 25.4 | 29.3 | 1.54× |
+| 4.0 s | 56.0 ms | 35.8 | 32.8 | 1.71× |
+| 6.0 s | 76.2 ms | 49.7 | 39.8 | 1.91× |
+| 8.0 s | 91.8 ms | 63.9 | 41.8 | 2.20× |
+| 10.0 s | 100.9 ms | 77.5 | 52.0 | 1.94× |
+| 13.0 s | 131.9 ms | 102.4 | 57.9 | 2.28× |
+| 16.0 s | 178.0 ms | 127.2 | 63.1 | 2.82× |
+| 20.0 s | 192.3 ms | 160.1 | 66.2 | 2.91× |
+| 25.1 s | 272.3 ms | 213.5 | 82.2 | 3.31× |
+| 30.0 s | 283.5 ms | 248.6 | 78.1 | 3.63× |
+
+Below ~3 s the M5's integrated GPU wins (24.6 vs 28.8 ms at 1.5 s): per-kernel launch cost over Thunderbolt
+dominates tiny workloads. The 5090 is ahead from 4 s, clearly from 6–8 s, and 3.2× the M5 at 30 s (78 vs 249 ms).
+That's where the encoder's matmuls get big enough to hide the launch cost. One
+process capturing many bucket graphs crashed in the old commit's NV runtime (`'NVComputeQueue' object has no
+attribute 'hw_page'`, after an IndexError); each bucket works in a fresh process.
+
+## Long-form audio: a single 10-minute pass
+
+Test file (`data/long/chapter_10min.wav`, built from LibriSpeech test-clean): 611.7 s, 51 utterances, 1,697 words.
+It's chapter 5639-40744 (8.4 min) followed by part of chapter 672-122797 (a different speaker), with 0.25 s gaps.
+Scored with `scripts/long_audio.py` (same normaliser as the WER runs). Single pass, full attention, as NeMo does by
+default: about 7,650 encoder frames, so attention scores are about 0.9 GB per layer in fp16. The port needed two
+changes: the relative-position table grew to 10,000 encoder frames (13 min), and the run raises tinygrad's 30 s
+GPU-hang timeout (`Compiled.wait_timeout_ms`), which a 10-minute graph legitimately exceeds.
+
+| System | Time (M5) | WER | Words out |
+|---|---|---|---|
+| NeMo, fp32, CPU | 103.6 s | 14.79% | 1,469 |
+| tinygrad Metal fp32 (shift rel-pos), default kernels | 50.5 s | 15.44% | 1,458 |
+| tinygrad Metal fp16 (shift), default kernels | 35.0 s | 15.44% | 1,458 |
+| tinygrad Metal fp16 (sincos), default kernels | 77.0 s | 15.44% | 1,458 |
+| **tinygrad RTX 5090 over Thunderbolt**, fp16 (shift), default kernels | **10.4 s** | 15.44% | 1,458 |
+
+At this size the 5090 is finally compute-bound rather than launch-bound: 3.4× the M5, identical transcript.
+
+- **Both NeMo and the port drop the second chapter.** The first 8.4 min come out at 2.1% WER, then almost nothing
+  after the speaker change. NeMo emits one stray sentence from much later and then stops. This is the model in a
+  single long full-attention pass, not a port bug: the port's transcript is within **0.75% WER of NeMo's**.
+- fp32, fp16 and both relative-position forms give identical transcripts. At this length the `shift` form is
+  ~2× faster than `sincos` (with fixed shapes it does fewer FLOPs, as on short clips).
+- For long recordings NeMo recommends switching to local attention (`rel_pos_local_attn`, window 128) or chunked
+  inference. The practical route here would be overlapping ~30 s chunks through the fast symbolic graph, stitched
+  with TDT's token timestamps (parakeet-mlx's `transcribe(chunk_duration=...)` does this). Not implemented yet.
