@@ -53,3 +53,8 @@ def apply():
   if worker._init_worker is not _init_worker:   # workers are spawned with the initializer pickled by name
     _orig_init_worker = worker._init_worker
     worker._init_worker = _init_worker
+    # a pool created before this (another model compiled first) holds the original initializer, and re-pickles it when
+    # it replaces a worker, which fails once the module attribute points here: retire it, the next one uses ours
+    if (pool := getattr(worker, "worker_pool", None)) is not None:
+      worker.worker_pool = None
+      pool.close()
