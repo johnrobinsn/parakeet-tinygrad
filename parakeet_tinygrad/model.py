@@ -32,7 +32,7 @@ JIT_CACHE = getenv("PARAKEET_JIT_CACHE", "~/.cache/parakeet-tinygrad")  # "" dis
 # position term: "sincos" (matmul form; much faster with a symbolic T) or "shift" (NeMo's rel_shift; faster with fixed T)
 REL_POS = getenv("PARAKEET_RELPOS", "sincos" if SYMBOLIC else "shift")
 DTYPES = {"float32": dtypes.float, "half": dtypes.half, "float16": dtypes.half, "bfloat16": dtypes.bfloat16}
-# fp16 matches NeMo as closely as fp32 on LibriSpeech (see BLOG_NOTES.md) and is the fastest on Apple GPUs
+# fp16 matches NeMo as closely as fp32 on LibriSpeech (see results/) and is the fastest on Apple GPUs
 DTYPE = DTYPES[getenv("PARAKEET_DTYPE", "half")]                  # encoder (LayerNorms always run in fp32)
 DECODER_DTYPE = DTYPES[getenv("PARAKEET_DECODER_DTYPE", "half")]  # prediction-net / joint weight tables
 

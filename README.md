@@ -14,7 +14,7 @@ checkpoint is read directly.
   3.6× parakeet-mlx at 30 s (length buckets). Needs an older tinygrad commit for now; see below.
 - Runs wherever tinygrad does (Metal, CUDA/NV, CPU…).
 
-See [BLOG_NOTES.md](BLOG_NOTES.md) for how it was built and measured.
+The raw measurements behind these numbers are in [results/](results/).
 
 ## Use
 
@@ -54,7 +54,7 @@ The cache key covers the tinygrad version, device, settings and `model.py`, so c
 | `PARAKEET_CHUNK` | `8` | Greedy decode steps per GPU round-trip |
 | `PARAKEET_BUCKET_FRAMES` | `200` | Bucket size in 10 ms frames (bucket mode) |
 | `PARAKEET_NEMO` | — | Path to a local `.nemo` checkpoint instead of the Hugging Face download |
-| `PARAKEET_RELPOS` | `sincos` / `shift` | Relative-position attention form; default depends on the mode (see notes) |
+| `PARAKEET_RELPOS` | `sincos` / `shift` | Relative-position attention form; default depends on the mode: `sincos` for symbolic (one plain matmul), `shift` for buckets (Transformer-XL's shift) |
 | `JITBEAM` | — | tinygrad kernel search for JIT'd graphs (`2` recommended) |
 
 ### NVIDIA eGPU on macOS
@@ -76,7 +76,7 @@ DEV=NV:CC PARAKEET_NEMO=/path/to/writable/parakeet-tdt-0.6b-v2.nemo JITBEAM=2 \
 Don't put the venv in `/tmp`: macOS deletes files there that haven't been read for a few days, which breaks it.
 
 `DEV=NV:CC` compiles with real `nvcc`. Also change `sleep 300` to `sleep infinity` in `~/.local/bin/nvccshim`:
-otherwise its container dies 5 minutes after starting and kills compiles mid-search. Details in the blog notes.
+otherwise its container dies 5 minutes after starting and kills compiles mid-search.
 
 ### Optional: CUDA baselines (Linux + NVIDIA)
 
@@ -88,7 +88,7 @@ on tinygrad `DEV=CUDA`, NeMo on CUDA, and onnx-asr on onnxruntime-gpu. (Optional
 - `parakeet_tinygrad/weights.py`: `.nemo` (a tar) → config, state dict and vocabulary via `tinygrad.nn.state`.
 - `parakeet_tinygrad/model.py`:
   - NeMo's log-mel front-end (DFT-as-matmul);
-  - the FastConformer encoder, with the relative-position attention rewritten as a plain matmul (exact; see notes);
+  - the FastConformer encoder, with the relative-position attention rewritten as a plain matmul (exact: the sin/cos of a difference expands into a T × T matmul per head);
   - greedy TDT decoding as an on-device loop, synced once per 8 steps;
   - padding masked exactly as NeMo masks a batch.
 - `parakeet_tinygrad/compat.py`: backports one tinygrad compiler fix to the older commit the macOS eGPU needs (a no-op
@@ -99,7 +99,8 @@ on tinygrad `DEV=CUDA`, NeMo on CUDA, and onnx-asr on onnxruntime-gpu. (Optional
 - `scripts/bench.py`, `bench_split.py`, `bench_lengths.py`, `bench_mlx.py`: timing, stage split, latency vs length,
   and the parakeet-mlx baseline.
 - `scripts/make_long_audio.py`, `long_audio.py`: a 10-minute LibriSpeech file and a single-pass long-audio test
-  (Parakeet itself drops the second chapter in one 10-minute pass, in NeMo too; see notes).
+  (Parakeet itself drops the second chapter in one 10-minute pass, in NeMo too: use local attention or ~30 s chunks for
+  long audio).
 - `upstream/`: minimal repros of tinygrad issues hit along the way.
 
 macOS note: tinygrad master compiles small host-side helpers with LLVM by default; the package switches that to the

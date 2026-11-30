@@ -1,6 +1,6 @@
 # Results
 
-Raw outputs behind the numbers in [../BLOG_NOTES.md](../BLOG_NOTES.md). Machine: MacBook Pro, Apple M5 (base), 32 GB, and an RTX 5090
+Raw outputs behind the numbers in the [README](../README.md). Machine: MacBook Pro, Apple M5 (base), 32 GB, and an RTX 5090
 in a Thunderbolt dock on the same Mac (files marked `nv` / `rtx5090`).
 
 - `<system>.jsonl`: one line per LibriSpeech test-clean utterance: `id`, `ref` (reference transcript), `hyp`,
