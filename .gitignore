@@ -8,3 +8,4 @@ data/
 # blog drafts: kept locally, not published
 BLOG_ARTICLE.md
 BLOG_NOTES.md
+upstream/REPORT_DRAFT.md
