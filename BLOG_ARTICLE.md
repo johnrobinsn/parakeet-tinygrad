@@ -1,4 +1,4 @@
-# Parakeet on tinygrad: NVIDIA's speech recognizer in 715 lines, faster than MLX on a Mac, and the same code on an RTX 5090
+# Parakeet on tinygrad: NVIDIA's speech recognizer in ~700 lines, faster than MLX on a Mac, and the same code on an RTX 5090
 
 *Draft. Numbers measured 2026-11-21/22 on a base MacBook Pro M5 (32 GB) and an RTX 5090 in a Thunderbolt dock on the
 same Mac. Code: [parakeet-tinygrad](https://github.com/johnrobinsn/parakeet-tinygrad).*
@@ -12,7 +12,7 @@ checkpoint directly (no PyTorch, no NeMo at runtime), and:
 - **matches NVIDIA's reference implementation**: 1.63% WER on LibriSpeech test-clean vs 1.64% for NeMo itself, with
   2,611 of 2,620 transcripts identical after normalisation;
 - **beats [parakeet-mlx](https://github.com/senstella/parakeet-mlx) on Apple Silicon at every length I tested**: 25 ms
-  vs 40 ms for a 1.5 s utterance, 45 vs 71 ms for 5.4 s, 249 vs 284 ms for 30 s;
+  vs 40 ms for a 1.5 s utterance, 50 vs 76 ms for 6 s, 249 vs 284 ms for 30 s;
 - **starts in ~1.5 s** once its compiled graphs are cached;
 - **runs the same model code on an RTX 5090** plugged into the same MacBook over Thunderbolt: 78 ms for 30 s of audio,
   3.6× parakeet-mlx, and a 10-minute file in 10.4 s.
@@ -23,6 +23,10 @@ checkpoint directly (no PyTorch, no NeMo at runtime), and:
 | 6 s | 76.2 ms | 49.7 ms | **39.8 ms** |
 | 16 s | 178.0 ms | 127.2 ms | **63.1 ms** |
 | 30 s | 283.5 ms | 248.6 ms | **78.1 ms** |
+
+Warm latency for one utterance, `JITBEAM=2`. parakeet-mlx runs in bf16, the precision of its Hugging Face checkpoint;
+tinygrad runs in fp16, its default here (in bf16 it's within a few percent: 24.2, 49.8, 129.5 and 259.3 ms, still
+ahead of MLX at every length). The 5090 column uses 2 s length buckets (see below).
 
 It wasn't all smooth: there's a cold-start cost (with a fix), a few tinygrad bugs (with workarounds and upstream
 repros), and a regression that means the eGPU currently needs an older tinygrad. All of that is below.
@@ -44,9 +48,10 @@ on a Mac runs in a Docker container.) The goal is one stack I understand end to 
 Leave out its 16 hardware backends too and it's about 25,700. That's small enough to actually read. When something
 broke during this port (and things did), the fix was always "open the file and look": the shape simplifier, the
 strided-conv bookkeeping, the JIT, the device scan. I never had to treat the framework as a black box. The port
-itself is 715 lines, including the weight loader.
+itself is 724 lines, model and weight loader, docstrings included (plus a 60-line shim that backports one tinygrad fix
+for the eGPU's older tinygrad).
 
-**BEAM search and fusion.** tinygrad builds a lazy graph, fuses operations into kernels, and with `BEAM=2` it
+**BEAM search and fusion.** tinygrad builds a lazy graph, fuses operations into kernels, and with `JITBEAM=2` it
 searches over each kernel's tiling, unrolling and vectorisation by timing real candidates on your GPU. On this port
 that took the encoder from 123 ms (default kernels) to 42 ms on the first try, with no hand-written kernels. The
 search costs about a minute per graph, once; the results are cached on disk.
@@ -80,7 +85,7 @@ STFT window and mel filterbank, so no librosa either.
 |---|---|---|
 | Window | symmetric Hann | periodic Hann |
 | STFT padding | zeros | reflect |
-| Magnitude | √(re² + im²) | \|re\| + \|im\| |
+| Power spectrum | re² + im² | (\|re\| + \|im\|)² |
 | Log guard | log(x + 2⁻²⁴) | log(x + 1e-5) |
 
 The model shrugs these off, but parity is the point, so I followed NeMo. tinygrad has no FFT, so the STFT is framing
@@ -95,9 +100,9 @@ identical. The first end-to-end run got NeMo's transcript on the first try, incl
 
 The first correct version took 604 ms for a 5.4 s clip. The path to 45 ms:
 
-| Step | Encoder | Decode | End-to-end |
+| Step | Features + encoder | Decode | End-to-end |
 |---|---|---|---|
-| eager everything | 337 ms | 250 ms | 604 ms |
+| eager everything | 354 ms | 250 ms | 604 ms |
 | TinyJit + length buckets + on-device decoding | 240 | 25 | 266 |
 | + BEAM search | 51 | 23 | 77 |
 | + bf16, 8 decode steps per sync, fused decoder tables | 38 | 8 | 47 |
@@ -137,13 +142,14 @@ tinygrad supports symbolic shapes: pass `x[:, :Variable("n", 1, max).bind(n)]` a
    has length 2T − 1, an odd number with no known factors, and the optimiser can't tile it. One matmul ran 12.7×
    slower than with concrete shapes.
 
-The fix for the third turned out to be my favourite part of the project. The position term is
-`q · W_pos · pe(i − j)`, where `pe` holds sinusoids of the distance between positions i and j. Expanding sin and cos
-of a difference,
+The fix for the third turned out to be my favourite part of the project. For head h, the position
+term is `(q_i + v_h) · W_h · pe(i − j)`, where `v_h` is the head's learned position bias, `W_h` its slice of the
+position projection, and `pe` holds sinusoids of the distance between positions i and j. Expanding sin and cos of a
+difference,
 
     u_i · pe(i−j) = Σ_k cos(j·w_k)·(a_k sin(i·w_k) + b_k cos(i·w_k)) + sin(j·w_k)·(b_k sin(i·w_k) − a_k cos(i·w_k))
 
-with `u_i = q_i · W_h` (a = its even entries, b = its odd ones). So the whole term is one ordinary T × T matmul per
+with `u_i = (q_i + v_h) · W_h` (a = its even entries, b = its odd ones). So the whole term is one ordinary T × T matmul per
 head: no 2T − 1 table, no shift trick. It's exact up to rounding (encoder within 3e-6 of NeMo in fp32, identical
 LibriSpeech accuracy). It's the same identity that makes RoPE work, applied after the fact to Transformer-XL-style
 positions. With it, and with lengths padded to multiples of 8 encoder frames (0.64 s), the single symbolic graph
@@ -185,8 +191,9 @@ macOS. I put an RTX 5090 in an ADT-Link UT4G dock on the same MacBook (40 Gb/s).
 
 - The dock didn't show up until it was powered on and I accepted macOS's "Allow accessory to connect?" prompt.
 - **Current tinygrad master can't do it.** The macOS device class was removed in tinygrad PR #17984 ("remove hcq1
-  remote for now", September) and never restored; the docs still reference it. The commit just before works. But it
-  predates the symbolic-shape support, so the 5090 runs in bucket mode.
+  remote for now", September) and never restored; the docs still reference it. The commit just before works, but
+  its compiler couldn't handle the symbolic graph, so the 5090 first ran with 2 s length buckets. (I fixed that later;
+  see below.)
 - That commit's built-in Docker compile server returned an empty binary for one kernel. Compiling with real `nvcc`
   (`DEV=NV:CC`, through tinygrad's Docker shim) worked.
 - The shim's container is started with `sleep 300`, so it dies 5 minutes after *starting* and kills any compile in
@@ -197,11 +204,24 @@ macOS. I put an RTX 5090 in an ADT-Link UT4G dock on the same MacBook (40 Gb/s).
   firmware's zero-RPM idle curve kicks in afterwards. That's normal.
 
 Once running, it matched NeMo on the parity tests, and on all of LibriSpeech test-clean (1.63% WER, 2,611/2,620
-identical to NeMo). Its transcripts are raw-identical to the M5's fp16 run on 2,591 of 2,620 utterances: different
-GPU, compiler and tinygrad version, same answers. The latency table at the top tells the story. Below ~3 s the M5's
+identical to NeMo). Its transcripts are raw-identical to the M5's on 2,591 of 2,620 utterances (both fp16, length
+buckets). Of the other 29, 25 differ only in punctuation or casing, and 4 in one word, mostly rare names ("Lyucadia" vs
+"Leucadia"): different GPU, compiler and tinygrad version, and essentially the same answers. The latency table at the top tells the story. Below ~3 s the M5's
 integrated GPU wins, because launching each of ~800 kernels over Thunderbolt costs ~26 µs and dominates tiny
 workloads: the encoder runs at ~4 TFLOP/s on a card capable of far more. From 4 s the 5090 is ahead, and at 30 s it
-does 78 ms (3.2× the M5). On a 10-minute file it takes 10.4 s against 35 s on the M5, with an identical transcript.
+does 78 ms (3.2× the M5). On a 10-minute file it takes 10.4 s against 35 s on the M5, with the same words (two
+punctuation marks differ).
+
+**One graph on the 5090 too.** Ten bucket graphs meant ~90 s of capture every time a process started. Two fixes got
+the single symbolic graph working on the old commit. Its compiler compared a loop bound with `.val`, which fails when
+the bound is symbolic; master had already fixed that, so a 60-line shim (`compat.py`) swaps master's version in when it
+detects the old code, including in tinygrad's compile worker processes. Then the graph ran, but took 4.9 s to encode
+11 s of audio, growing quadratically. One kernel was nearly all of it: a samples × samples reduction from NeMo's
+length mask `arange(L) < n_samples`. tinygrad builds `arange` as a cumulative sum; with a concrete length it's
+rewritten to an index, but with a symbolic length on the old commit it stays a literal O(L²) reduction. Doing the
+pre-emphasis on the host (the padding is already zero) removed the mask. Now a 5090 process gives its first
+transcript 6.2 s after it starts, from the pickled graph, and runs at 45 / 53 / 70 ms for 1.5 / 4.6 / 11 s, against
+~30 / 45 / 80 ms with buckets.
 
 ## Why MLX is the baseline
 
@@ -214,8 +234,8 @@ number above is measured against. For NVIDIA I've reported tinygrad on its own; 
 
 I also ran a 10-minute file (two LibriSpeech chapters, two speakers) in a single pass. Both NeMo and the port drop
 the second chapter: the first 8.4 minutes come out at 2.1% WER, then almost nothing. That's Parakeet's behaviour
-in one long full-attention pass, not the port's. The port's transcript is within 0.75% WER of NeMo's, and fp32, fp16,
-both position-term forms and the 5090 all give identical output. For long recordings NeMo recommends local attention
+in one long full-attention pass, not the port's. The port's transcript is within 0.75% WER of NeMo's. fp32, fp16 and
+both position-term forms give identical output; the 5090's differs only in two punctuation marks. For long recordings NeMo recommends local attention
 or chunked inference; overlapping ~30 s chunks through the fast graph is the obvious next step.
 
 ## What I'd tell the tinygrad folks
@@ -232,16 +252,18 @@ All reproduced on master as of 2026-11-22, with minimal repros in the repo's `up
 ## Honest limits
 
 - Warm numbers assume a warmed-up process. The first-ever run on a machine spends ~45 s capturing and searching.
-- The eGPU path needs an older tinygrad and length buckets, and it has no graph cache yet.
+- The eGPU path needs an older tinygrad plus a backported fix. Its single graph is a bit slower than buckets on
+  short clips (45 vs ~30 ms at 1.5 s), and the 5090 latency table above was measured with buckets.
 - Single-pass long audio inherits the model's limits; chunking isn't implemented.
 - I measured one Mac and one NVIDIA card; your mileage will vary with BEAM's search, which itself varies by up to ~15–20%
   between searches.
 
 ## What's next
 
-Parakeet is the first of AvatarVoice's models to move. Next is the avatar's flow transformer (RoPE, a KV ring buffer,
-the whole diffusion step in one graph), then the motion decoder (grid_sample and modulated convs at 512²), the TTS
-and the rest. The end goal is **TinyAvatar**: the whole voice-chat avatar on one stack.
+Parakeet was the first of AvatarVoice's models to move to tinygrad, and the rest followed: turn-taking, the TTS, the
+LLM, the portrait crop and the avatar's diffusion model. Next week I'll share the whole AvatarVoice project ported to
+tinygrad: the complete voice-chat avatar on one framework, running on the M5's GPU or on the 5090. After that, deep
+dives on the talking head and the voice.
 
 ## Credits
 

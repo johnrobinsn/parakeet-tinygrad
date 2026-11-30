@@ -30,7 +30,7 @@ def main() -> int:
     mel = model.features(audio).numpy()
     enc = model.encoder(Tensor(ref["mel"])).numpy()  # encoder alone, from NeMo's mel
     tokens = [k for k, _, _ in model.decode(model.encode(audio))]  # eager, unpadded, step-at-a-time
-    jit_tokens = [k for k, _, _ in model.transcribe_tokens(ref["audio"])]  # bucketed + masked, JIT'd
+    jit_tokens = [k for k, _, _ in model.transcribe_tokens(ref["audio"])]  # the production path: JIT'd, padded + masked (symbolic graph by default, buckets with PARAKEET_SYMBOLIC=0)
     checks = {
       "mel shape": mel.shape == ref["mel"].shape,
       f"mel rel err {rel_err(mel, ref['mel']):.2e}": rel_err(mel, ref["mel"]) < 1e-3,

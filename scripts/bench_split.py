@@ -8,7 +8,7 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import parakeet_tinygrad.model as M  # noqa: E402  (before tinygrad)
-from tinygrad import Device, Tensor, Variable, dtypes  # noqa: E402
+from tinygrad import Device, Tensor, dtypes  # noqa: E402
 
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
@@ -22,15 +22,14 @@ if __name__ == "__main__":
   audio, _ = sf.read(sys.argv[1], dtype="float32")
   cfg, n = model.cfg, len(audio)
   n_frames = n // cfg.hop_length
-  n_enc = cfg.encoded_length(n_frames)
-  n_enc_t = Tensor([n_enc], dtype=dtypes.int32).realize()
-  n_t = Tensor([n], dtype=dtypes.int32).realize()
   if M.SYMBOLIC:
-    blocks = max(1, -(-n_frames // M.SYM_BLOCK))
-    buf = np.zeros(blocks * M.SYM_BLOCK * cfg.hop_length + cfg.hop_length - 1, dtype=np.float32); buf[:n] = audio
-    a = Tensor(buf).realize()[:Variable("blocks", 1, model._max_blocks).bind(blocks) * (M.SYM_BLOCK * cfg.hop_length) + cfg.hop_length - 1]
+    model.transcribe_tokens(audio)  # capture (or load from the cache)
+    a, n_t, n_enc_t, n_enc = model._symbolic_inputs(audio)  # the same inputs transcribe_tokens builds
     enc_fn, dec_fn = model._encode_sym, model._decode_sym
   else:
+    n_enc = cfg.encoded_length(n_frames)
+    n_enc_t = Tensor([n_enc], dtype=dtypes.int32).realize()
+    n_t = Tensor([n], dtype=dtypes.int32).realize()
     Tb = M.bucket_frames(n_frames)
     pad = np.zeros(Tb * cfg.hop_length + cfg.hop_length - 1, dtype=np.float32); pad[:n] = audio
     a = Tensor(pad).realize()

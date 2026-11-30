@@ -7,11 +7,11 @@ checkpoint is read directly.
 - **Matches NeMo.** LibriSpeech test-clean WER 1.63% (fp16) vs 1.64% for NeMo itself (fp32, CPU). After
   normalisation, 2,611 of 2,620 transcripts are identical to NeMo's.
 - **Faster than [parakeet-mlx](https://github.com/senstella/parakeet-mlx) on Apple Silicon at every length tested
-  (1.5–30 s).** With the defaults on a base M5: 1.4–1.8× for utterances under 10 s (45 vs 71 ms for a 5.4 s clip,
+  (1.5–30 s).** With the defaults (fp16) on a base M5, against parakeet-mlx in bf16 (its checkpoint's precision): 1.4–1.8× for utterances under 10 s (45 vs 71 ms for a 5.4 s clip,
   25 vs 40 ms for 1.5 s), 1.1–1.4× for 10–30 s. `PARAKEET_SYMBOLIC=0` is 1.3× at 30 s.
 - **Starts in ~1.5 s** once its captured graphs are cached (see below).
 - **Also runs on an NVIDIA RTX 5090 in a Thunderbolt eGPU dock on the same Mac:** 29 ms (1.5 s) to 78 ms (30 s),
-  3.6× parakeet-mlx at 30 s. Needs an older tinygrad commit for now; see below.
+  3.6× parakeet-mlx at 30 s (length buckets). Needs an older tinygrad commit for now; see below.
 - Runs wherever tinygrad does (Metal, CUDA/NV, CPU…).
 
 See [BLOG_NOTES.md](BLOG_NOTES.md) for how it was built and measured.
@@ -20,8 +20,8 @@ See [BLOG_NOTES.md](BLOG_NOTES.md) for how it was built and measured.
 
 ```bash
 uv sync                                                 # add `--extra eval` for the benchmarks and WER scripts
-JITBEAM=2 uv run python scripts/warmup.py              # once per machine: kernel search + graph capture (~45 s on an M5)
-uv run python scripts/transcribe.py samples/hello.wav   # 16 kHz mono 16-bit WAV
+JITBEAM=2 uv run python scripts/warmup.py                        # once per machine: kernel search + graph capture (~45 s on an M5)
+JITBEAM=2 uv run python scripts/transcribe.py samples/hello.wav   # 16 kHz mono 16-bit WAV
 ```
 
 ```python
@@ -33,7 +33,8 @@ text = model.transcribe(audio_f32_16k, vocab)
 ```
 
 Run with `JITBEAM=2` (tinygrad's kernel search). Results are cached on disk, so it's slow once. Without it,
-tinygrad's default kernels are correct but several times slower.
+tinygrad's default kernels are correct but several times slower. Use the same `JITBEAM` value every time: it is part of
+the graph cache's key, so a run without it misses the searched graphs and captures (and caches) slow ones.
 
 ### Startup and the graph cache
 
@@ -60,15 +61,19 @@ The cache key covers the tinygrad version, device, settings and `model.py`, so c
 
 tinygrad drives NVIDIA GPUs over Thunderbolt with its TinyGPU driver ([docs](https://github.com/tinygrad/tinygrad/blob/master/docs/tinygpu.md)),
 and `nvcc` runs in Docker via `extra/setup_nvcc_osx.sh`. Current tinygrad master can't do this: the macOS device class
-was removed in tinygrad PR #17984. So it runs on the commit just before that, which lacks symbolic shapes (use
-buckets) and opens the checkpoint read-write (point `PARAKEET_NEMO` at a writable copy):
+was removed in tinygrad PR #17984. So it runs on the commit just before that. That commit opens the checkpoint
+read-write (point `PARAKEET_NEMO` at a writable copy), and its compiler couldn't handle the symbolic graph;
+`parakeet_tinygrad/compat.py` backports master's fix when it detects the old code, so the default mode and the graph
+cache work there too (first transcript ~6 s after start once cached).
 
 ```bash
-uv venv /tmp/tg-egpu && uv pip install --python /tmp/tg-egpu/bin/python \
+uv venv ~/.venvs/tinygrad-egpu && uv pip install --python ~/.venvs/tinygrad-egpu/bin/python \
   "tinygrad @ git+https://github.com/tinygrad/tinygrad.git@33cd373ad35371ccb483c9645d0c0637a04debc2" numpy pyyaml huggingface-hub soundfile
-DEV=NV:CC PARAKEET_SYMBOLIC=0 PARAKEET_NEMO=/path/to/writable/parakeet-tdt-0.6b-v2.nemo JITBEAM=2 \
-  /tmp/tg-egpu/bin/python scripts/transcribe.py samples/hello.wav
+DEV=NV:CC PARAKEET_NEMO=/path/to/writable/parakeet-tdt-0.6b-v2.nemo JITBEAM=2 \
+  ~/.venvs/tinygrad-egpu/bin/python scripts/transcribe.py samples/hello.wav
 ```
+
+Don't put the venv in `/tmp`: macOS deletes files there that haven't been read for a few days, which breaks it.
 
 `DEV=NV:CC` compiles with real `nvcc`. Also change `sleep 300` to `sleep infinity` in `~/.local/bin/nvccshim`:
 otherwise its container dies 5 minutes after starting and kills compiles mid-search. Details in the blog notes.
@@ -86,6 +91,8 @@ on tinygrad `DEV=CUDA`, NeMo on CUDA, and onnx-asr on onnxruntime-gpu. (Optional
   - the FastConformer encoder, with the relative-position attention rewritten as a plain matmul (exact; see notes);
   - greedy TDT decoding as an on-device loop, synced once per 8 steps;
   - padding masked exactly as NeMo masks a batch.
+- `parakeet_tinygrad/compat.py`: backports one tinygrad compiler fix to the older commit the macOS eGPU needs (a no-op
+  on master).
 - `tests/test_parity.py`: tinygrad vs NeMo reference tensors (`scripts/make_fixtures.py` builds them in a separate env
   with `nemo_toolkit[asr]`).
 - `scripts/eval_librispeech.py`: WER on LibriSpeech test-clean, for this port or for NeMo.

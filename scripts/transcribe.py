@@ -1,10 +1,11 @@
-"""Transcribe a 16 kHz mono WAV: python scripts/transcribe.py file.wav"""
-import sys, time, wave
+"""Transcribe a 16 kHz mono WAV: python scripts/transcribe.py file.wav [runs]"""
+import pathlib, sys, time, wave
 
 import numpy as np
 
-from parakeet_tinygrad.model import ParakeetTDT  # before tinygrad: sets HCQ_RUNTIME_DEV
-from tinygrad import Device
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from parakeet_tinygrad.model import ParakeetTDT  # noqa: E402  (before tinygrad: sets HCQ_RUNTIME_DEV)
+from tinygrad import Device  # noqa: E402
 
 
 def load_wav(path: str) -> np.ndarray:

@@ -2,11 +2,15 @@
 
 Module and parameter names follow NeMo's checkpoint 1:1, so `load_state_dict` takes the `.nemo` weights directly.
 
-Inference runs as two TinyJit'd graphs per length bucket:
-  * `_encode`: audio padded to the bucket -> log-mel -> encoder -> joint encoder projection. Valid lengths are runtime
-    tensors and padding is masked exactly as NeMo masks a padded batch, so one graph serves every length in the bucket.
-  * `_decode_chunk`: `chunk` greedy TDT steps with all control flow (frame pointer, symbol counter, state updates)
+Inference runs as two TinyJit'd graphs:
+  * `_encode`: padded audio -> log-mel -> encoder -> joint encoder projection. Valid lengths are runtime tensors and
+    padding is masked exactly as NeMo masks a padded batch.
+  * `_decode_chunk`: CHUNK greedy TDT steps with all control flow (frame pointer, symbol counter, state updates)
     on the device, so the host syncs once per chunk instead of twice per step.
+
+By default (PARAKEET_SYMBOLIC=1) one pair of graphs serves every length up to MAX_SECONDS: the time axis is a symbolic
+Variable counted in SYM_BLOCK-frame blocks, and the captured graphs are pickled to disk (see the JIT cache below).
+With PARAKEET_SYMBOLIC=0 (or for longer audio) each 2 s length bucket gets its own pair.
 """
 from __future__ import annotations
 
@@ -526,7 +530,7 @@ class ParakeetTDT:
     return self.joint.pred(out), h2, c2
 
   def _pred_fused(self, token: Tensor, h: Tensor, c: Tensor) -> tuple[Tensor, Tensor, Tensor]:
-    """Same as `_pred`, on the fused tables built in `_init_runtime`."""
+    """Same as `_pred`, on the fused tables built in `_build_tables`."""
     mm = lambda x, w: (x.cast(w.dtype) @ w).cast(dtypes.float)
     hs, cs = [], []
     x = None
@@ -600,8 +604,18 @@ class ParakeetTDT:
   def _transcribe_symbolic(self, audio: np.ndarray) -> list[tuple[int, int, int]]:
     """One JIT for all lengths: the audio buffer is sliced to a variable number of 64-frame blocks.
 
-    Samples past `n_samples` are masked inside the graph, so stale data in the buffer's tail doesn't matter.
+    Pre-emphasis is applied on the host and the buffer is zero past `n_samples`, so the graph needs no length mask
+    over the raw samples (on older tinygrad that mask, an `arange` over a symbolic length, became an O(L^2) kernel).
     """
+    audio_sym, n_samples_t, n_enc_t, n_enc = self._symbolic_inputs(audio)
+    if self._decode_sym.captured is None: self._ensure_weights()  # about to capture
+    enc_proj = self._encode_sym(audio_sym, n_samples_t, n_enc_t)
+    hyp = self._decode_loop(self._decode_sym, enc_proj, n_enc, n_enc_t)
+    self._save_jit_cache()
+    return hyp
+
+  def _symbolic_inputs(self, audio: np.ndarray) -> tuple[Tensor, Tensor, Tensor, int]:
+    """The symbolic graph's inputs: (pre-emphasised audio viewed through the symbolic length, n_samples, n_enc, n_enc)."""
     cfg = self.cfg
     n_samples = len(audio)
     n_frames = n_samples // cfg.hop_length
@@ -615,11 +629,7 @@ class ParakeetTDT:
     j = Variable("blocks", 1, self._max_blocks).bind(blocks)
     audio_sym = Tensor(padded).realize()[:j * (SYM_BLOCK * cfg.hop_length) + cfg.hop_length - 1]
     n_samples_t, n_enc_t = (Tensor(np.array([v], dtype=np.int32)).realize() for v in (n_samples, n_enc))
-    if self._decode_sym.captured is None: self._ensure_weights()  # about to capture
-    enc_proj = self._encode_sym(audio_sym, n_samples_t, n_enc_t)
-    hyp = self._decode_loop(self._decode_sym, enc_proj, n_enc, n_enc_t)
-    self._save_jit_cache()
-    return hyp
+    return audio_sym, n_samples_t, n_enc_t, n_enc
 
   def _transcribe_bucketed(self, audio: np.ndarray) -> list[tuple[int, int, int]]:
     self._ensure_weights()

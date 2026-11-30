@@ -3,7 +3,8 @@
   JITBEAM=2 python scripts/warmup.py [max_seconds=30]
 
 Default (symbolic) mode: one graph serves every length, so a single call warms everything. The first run on a
-machine takes ~45 s on an M5 (kernel search, cached on disk); later processes need a few seconds of JIT capture.
+machine takes ~45 s on an M5 (kernel search, cached on disk). The captured graphs are pickled too, so later processes
+load them in ~1.5 s. Run the app with the same JITBEAM value: it is part of the graph cache's key.
 With PARAKEET_SYMBOLIC=0 (length buckets) every 2 s bucket up to max_seconds is warmed in turn (~3-4 s each per
 process, plus about a minute of one-time BEAM search per bucket).
 """
@@ -24,5 +25,5 @@ if __name__ == "__main__":
   for frames in lengths:
     audio = (np.random.default_rng(0).standard_normal(int(frames) * hop) * 0.01).astype(np.float32)
     t0 = time.perf_counter()
-    for _ in range(3): model.transcribe_tokens(audio)  # eager, capture, replay
+    for _ in range(3): model.transcribe_tokens(audio)  # buckets: eager, capture, replay (symbolic skips the eager call)
     print(f"{'all lengths' if SYMBOLIC else f'bucket {frames / 100:5.1f} s'} ready in {time.perf_counter() - t0:6.1f} s", flush=True)
