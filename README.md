@@ -1,5 +1,7 @@
 # parakeet-tinygrad
 
+![Parakeet on tinygrad](assets/parakeet-tinygrad.jpg)
+
 NVIDIA's [Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) speech recognizer, in
 [tinygrad](https://github.com/tinygrad/tinygrad). One model file, no PyTorch, no NeMo: the original `.nemo`
 checkpoint is read directly.
