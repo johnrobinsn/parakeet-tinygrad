@@ -14,7 +14,8 @@ checkpoint is read directly.
   3.6× parakeet-mlx at 30 s (length buckets). Needs an older tinygrad commit for now; see below.
 - Runs wherever tinygrad does (Metal, CUDA/NV, CPU…).
 
-The raw measurements behind these numbers are in [results/](results/).
+The write-up, covering how it was built and measured: **[Parakeet on tinygrad](https://www.storminthecastle.com/posts/parakeet-tinygrad/)**
+(blog post). The raw measurements behind these numbers are in [results/](results/).
 
 ## Use
 
